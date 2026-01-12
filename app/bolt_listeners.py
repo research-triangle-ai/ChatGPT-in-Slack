@@ -110,6 +110,10 @@ def respond_to_app_mention(
             # The message event handler will reply to this
             return
 
+    # Set context for agent tools
+    from app.agent_tools import set_agent_context
+    set_agent_context(context, client, logger)
+
     wip_reply = None
     # Replace placeholder for Slack user ID in the system prompt
     system_text = build_system_text(SYSTEM_TEXT, TRANSLATE_MARKDOWN, context)
@@ -296,6 +300,10 @@ def respond_to_new_message(
     openai_api_key = context.get("OPENAI_API_KEY")
     if openai_api_key is None:
         return
+
+    # Set context for agent tools
+    from app.agent_tools import set_agent_context
+    set_agent_context(context, client, logger)
 
     wip_reply = None
     try:
