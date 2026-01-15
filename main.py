@@ -22,8 +22,12 @@ from app.env import (
     OPENAI_FUNCTION_CALL_MODULE_NAME,
     OPENAI_ORG_ID,
     OPENAI_IMAGE_GENERATION_MODEL,
+    ENABLE_NIGHTLY_SUMMARIES,
+    NIGHTLY_SUMMARY_CHANNELS,
+    NIGHTLY_SUMMARY_TIME,
 )
 from app.slack_ui import build_home_tab
+from app.scheduler import schedule_nightly_summaries
 
 if __name__ == "__main__":
     from slack_bolt.adapter.socket_mode import SocketModeHandler
@@ -77,6 +81,17 @@ if __name__ == "__main__":
         context["OPENAI_ORG_ID"] = OPENAI_ORG_ID
         context["OPENAI_FUNCTION_CALL_MODULE_NAME"] = OPENAI_FUNCTION_CALL_MODULE_NAME
         next_()
+
+    # Start nightly summaries if enabled
+    if ENABLE_NIGHTLY_SUMMARIES and NIGHTLY_SUMMARY_CHANNELS:
+        logging.info(f"Enabling nightly summaries for channels: {NIGHTLY_SUMMARY_CHANNELS}")
+        schedule_nightly_summaries(
+            app=app,
+            channels=NIGHTLY_SUMMARY_CHANNELS,
+            summary_time=NIGHTLY_SUMMARY_TIME,
+        )
+    elif ENABLE_NIGHTLY_SUMMARIES:
+        logging.warning("ENABLE_NIGHTLY_SUMMARIES is true but no channels configured in NIGHTLY_SUMMARY_CHANNELS")
 
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     handler.start()

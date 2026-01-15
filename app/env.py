@@ -76,3 +76,10 @@ REDACT_SSN_PATTERN = os.environ.get(
 )
 # For REDACT_USER_DEFINED_PATTERN, the default will never match anything
 REDACT_USER_DEFINED_PATTERN = os.environ.get("REDACT_USER_DEFINED_PATTERN", r"(?!)")
+
+# Nightly summaries configuration
+ENABLE_NIGHTLY_SUMMARIES = os.environ.get("ENABLE_NIGHTLY_SUMMARIES", "false") == "true"
+NIGHTLY_SUMMARY_CHANNELS = [
+    ch.strip() for ch in os.environ.get("NIGHTLY_SUMMARY_CHANNELS", "").split(",") if ch.strip()
+]
+NIGHTLY_SUMMARY_TIME = os.environ.get("NIGHTLY_SUMMARY_TIME", "03:00")
