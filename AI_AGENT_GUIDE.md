@@ -33,6 +33,29 @@ Allows the AI to summarize channel messages from the last X days.
 - "Give me a tldr"
 - "Catch me up"
 
+### 2. AI News from Hacker News (`get_top_news`)
+
+**File:** `app/agent_tools.py`
+
+Fetches top AI-related news from Hacker News using their Algolia search API. Returns high-quality, community-curated tech news.
+
+**Setup Required:**
+- None! The Hacker News API requires no authentication.
+
+**Usage examples:**
+- "What's the latest AI news?"
+- "Show me tech news"
+- "Give me AI headlines"
+- "What's happening in machine learning?"
+- "Show me 10 AI articles from Hacker News"
+
+**Returns:**
+- Article title and URL
+- Points (upvotes)
+- Author
+- Number of comments
+- Link to Hacker News discussion
+
 ## Adding New Tools
 
 ### Step 1: Define the Tool Function
