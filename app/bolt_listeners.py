@@ -539,7 +539,7 @@ def respond_to_new_message(
             + "\n\n"
             + f":warning: Failed to reply: {e}"
         )
-        logger.exception(text, e)
+        logger.exception(text)
         if wip_reply is not None:
             client.chat_update(
                 channel=context.channel_id,

@@ -7,10 +7,13 @@ This module defines tools/functions that the AI agent can call.
 import json
 import logging
 import os
+import re
 import requests
 from typing import Optional
 from slack_sdk.web import WebClient
 from slack_bolt import BoltContext
+from bs4 import BeautifulSoup
+from urllib.parse import urlparse, urljoin
 
 from app.slack_ops import build_channel_history_as_combined_text
 from app.openai_ops import generate_slack_thread_summary
@@ -195,6 +198,177 @@ def get_top_news(max_articles: int = 5) -> str:
         })
 
 
+def web_search(query: str, max_results: int = 5) -> str:
+    """
+    Search the web using DuckDuckGo HTML search.
+    Returns search results with titles, URLs, and snippets.
+
+    Args:
+        query: The search query string
+        max_results: Maximum number of results to return (1-10)
+
+    Returns:
+        JSON string with search results
+    """
+    try:
+        max_results = max(1, min(max_results, 10))  # Clamp between 1 and 10
+
+        # DuckDuckGo HTML search (no API key required)
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        }
+
+        url = "https://html.duckduckgo.com/html/"
+        params = {
+            'q': query
+        }
+
+        response = requests.post(url, data=params, headers=headers, timeout=10)
+
+        if response.status_code != 200:
+            return json.dumps({
+                "success": False,
+                "error": f"Search request failed with status {response.status_code}",
+                "query": query
+            })
+
+        # Parse HTML results
+        soup = BeautifulSoup(response.text, 'lxml')
+        results = []
+
+        # Find all search result containers
+        result_divs = soup.find_all('div', class_='result')
+
+        for result_div in result_divs[:max_results]:
+            try:
+                # Extract title and URL
+                title_elem = result_div.find('a', class_='result__a')
+                if not title_elem:
+                    continue
+
+                title = title_elem.get_text(strip=True)
+                url = title_elem.get('href', '')
+
+                # Extract snippet
+                snippet_elem = result_div.find('a', class_='result__snippet')
+                snippet = snippet_elem.get_text(strip=True) if snippet_elem else ""
+
+                results.append({
+                    "title": title,
+                    "url": url,
+                    "snippet": snippet
+                })
+            except Exception as e:
+                if _current_logger:
+                    _current_logger.debug(f"Error parsing search result: {e}")
+                continue
+
+        return json.dumps({
+            "success": True,
+            "query": query,
+            "num_results": len(results),
+            "results": results
+        })
+
+    except requests.Timeout:
+        return json.dumps({
+            "success": False,
+            "error": "Search request timed out",
+            "query": query
+        })
+    except Exception as e:
+        if _current_logger:
+            _current_logger.exception(f"Error in web_search tool: {e}")
+        return json.dumps({
+            "error": str(e),
+            "success": False,
+            "query": query
+        })
+
+
+def browse_url(url: str, max_length: int = 5000) -> str:
+    """
+    Fetch and extract text content from a web page.
+    Useful for reading articles, documentation, or any web content.
+
+    Args:
+        url: The URL to fetch and read
+        max_length: Maximum length of text to return (default: 5000 characters)
+
+    Returns:
+        JSON string with the page title and extracted text content
+    """
+    try:
+        # Validate URL
+        parsed = urlparse(url)
+        if not parsed.scheme or not parsed.netloc:
+            return json.dumps({
+                "success": False,
+                "error": "Invalid URL format",
+                "url": url
+            })
+
+        # Fetch the page
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        }
+
+        response = requests.get(url, headers=headers, timeout=15)
+        response.raise_for_status()
+
+        # Parse HTML
+        soup = BeautifulSoup(response.content, 'lxml')
+
+        # Extract title
+        title = soup.title.string if soup.title else "No title"
+        title = title.strip()
+
+        # Remove script and style elements
+        for element in soup(['script', 'style', 'nav', 'footer', 'header', 'aside']):
+            element.decompose()
+
+        # Get text content
+        text = soup.get_text(separator='\n', strip=True)
+
+        # Clean up text: remove excessive whitespace
+        lines = [line.strip() for line in text.splitlines()]
+        lines = [line for line in lines if line]  # Remove empty lines
+        text = '\n'.join(lines)
+
+        # Limit length
+        if len(text) > max_length:
+            text = text[:max_length] + "... [truncated]"
+
+        return json.dumps({
+            "success": True,
+            "url": url,
+            "title": title,
+            "content": text,
+            "content_length": len(text)
+        })
+
+    except requests.Timeout:
+        return json.dumps({
+            "success": False,
+            "error": "Request timed out while fetching the URL",
+            "url": url
+        })
+    except requests.HTTPError as e:
+        return json.dumps({
+            "success": False,
+            "error": f"HTTP error: {e.response.status_code}",
+            "url": url
+        })
+    except Exception as e:
+        if _current_logger:
+            _current_logger.exception(f"Error in browse_url tool: {e}")
+        return json.dumps({
+            "error": str(e),
+            "success": False,
+            "url": url
+        })
+
+
 # OpenAI function definitions
 functions = [
     {
@@ -229,6 +403,48 @@ functions = [
                 }
             },
             "required": []
+        }
+    },
+    {
+        "name": "web_search",
+        "description": "Search the web for information using DuckDuckGo. Returns search results with titles, URLs, and snippets. Use this when you need to find current information, research topics, or answer questions that require up-to-date information from the web.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The search query to look up on the web"
+                },
+                "max_results": {
+                    "type": "integer",
+                    "description": "Maximum number of search results to return (1-10)",
+                    "default": 5,
+                    "minimum": 1,
+                    "maximum": 10
+                }
+            },
+            "required": ["query"]
+        }
+    },
+    {
+        "name": "browse_url",
+        "description": "Fetch and read the text content from a specific URL. Extracts the main text content from web pages, articles, documentation, or any other web content. Use this when you need to read detailed information from a specific webpage that was found through search or provided by the user.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "The full URL to fetch and read (must include http:// or https://)"
+                },
+                "max_length": {
+                    "type": "integer",
+                    "description": "Maximum length of text content to return in characters",
+                    "default": 5000,
+                    "minimum": 1000,
+                    "maximum": 10000
+                }
+            },
+            "required": ["url"]
         }
     }
 ]

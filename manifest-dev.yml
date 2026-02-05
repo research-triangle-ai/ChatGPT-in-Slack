@@ -1,12 +1,12 @@
 display_information:
-  name: RTAI Bot
+  name: RTAI Kid
 features:
   app_home:
     home_tab_enabled: true
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
   bot_user:
-    display_name: RTAI Bot
+    display_name: RTAI Kid
     always_online: true
   slash_commands:
     - command: /summarize-channel

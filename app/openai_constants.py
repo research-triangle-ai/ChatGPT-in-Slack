@@ -1,4 +1,5 @@
-MAX_TOKENS = 1024
+MAX_TOKENS = 1024  # For regular chat models
+MAX_TOKENS_REASONING = 16384  # For reasoning models (o-series, gpt-5-mini, etc.)
 GPT_3_5_TURBO_MODEL = "gpt-3.5-turbo"
 GPT_3_5_TURBO_0301_MODEL = "gpt-3.5-turbo-0301"
 GPT_3_5_TURBO_0613_MODEL = "gpt-3.5-turbo-0613"
