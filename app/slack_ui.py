@@ -295,6 +295,104 @@ def build_summarize_error_modal(e: Exception) -> dict:
 
 
 # ----------------------------
+# Channel summarization
+# ----------------------------
+
+
+def build_channel_summary_input_modal(*, channel_id: str, days: int = 7) -> dict:
+    return {
+        "type": "modal",
+        "callback_id": "summarize-channel",
+        "title": {"type": "plain_text", "text": "Summarize Channel"},
+        "submit": {"type": "plain_text", "text": "Summarize"},
+        "close": {"type": "plain_text", "text": "Close"},
+        "private_metadata": json.dumps({"channel": channel_id}),
+        "blocks": [
+            {
+                "type": "input",
+                "block_id": "days",
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": "input",
+                    "initial_value": str(days),
+                    "placeholder": {
+                        "type": "plain_text",
+                        "text": "Enter number of days (default: 7)",
+                    },
+                },
+                "label": {
+                    "type": "plain_text",
+                    "text": "Number of days to summarize:",
+                },
+            },
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": f"This will summarize messages from <#{channel_id}> from the last *{days} days* (default).",
+                    }
+                ],
+            },
+        ],
+    }
+
+
+def build_channel_summary_wip_modal(days: int) -> dict:
+    return {
+        "type": "modal",
+        "callback_id": "summarize-channel",
+        "title": {"type": "plain_text", "text": "Summarize Channel"},
+        "close": {"type": "plain_text", "text": "Close"},
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "plain_text",
+                    "text": f"Got it! Summarizing the last {days} days of messages... :hourglass:",
+                },
+            },
+        ],
+    }
+
+
+def build_channel_summary_result_modal(*, summary: str, days: int, channel_id: str, message_count: int) -> dict:
+    return {
+        "type": "modal",
+        "callback_id": "summarize-channel",
+        "title": {"type": "plain_text", "text": "Channel Summary"},
+        "close": {"type": "plain_text", "text": "Close"},
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f"*Summary of <#{channel_id}> (last {days} days, {message_count} messages):*\n\n{summary}",
+                },
+            },
+        ],
+    }
+
+
+def build_channel_summary_error_modal(error_msg: str) -> dict:
+    return {
+        "type": "modal",
+        "callback_id": "summarize-channel",
+        "title": {"type": "plain_text", "text": "Channel Summary"},
+        "close": {"type": "plain_text", "text": "Close"},
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f":warning: *My apologies!* {error_msg}",
+                },
+            },
+        ],
+    }
+
+
+# ----------------------------
 # Home tab
 # ----------------------------
 

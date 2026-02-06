@@ -17,6 +17,7 @@ from slack_sdk.web import WebClient, SlackResponse
 from app.markdown_conversion import slack_to_markdown, markdown_to_slack
 from app.openai_constants import (
     MAX_TOKENS,
+    MAX_TOKENS_REASONING,
     MODEL_TOKENS,
     MODEL_CONTEXT_LENGTHS,
     resolve_model_alias,
@@ -59,8 +60,10 @@ def messages_within_context_window(
 ) -> Tuple[List[Dict[str, Union[str, Dict[str, str]]]], int, int]:
     # Remove old messages to make sure we have room for max_tokens
     # See also: https://platform.openai.com/docs/guides/chat/introduction
-    # > total tokens must be below the model’s maximum limit (e.g., 4096 tokens for gpt-3.5-turbo-0301)
-    max_context_tokens = context_length(context.get("OPENAI_MODEL")) - MAX_TOKENS - 1
+    # > total tokens must be below the model's maximum limit (e.g., 4096 tokens for gpt-3.5-turbo-0301)
+    model = context.get("OPENAI_MODEL")
+    token_budget = MAX_TOKENS_REASONING if _is_reasoning(model) else MAX_TOKENS
+    max_context_tokens = context_length(model) - token_budget - 1
     if context.get("OPENAI_FUNCTION_CALL_MODULE_NAME") is not None:
         max_context_tokens -= calculate_tokens_necessary_for_function_call(context)
     num_context_tokens = 0  # Number of tokens in the context window just before the earliest message is deleted
@@ -69,7 +72,7 @@ def messages_within_context_window(
     ) > max_context_tokens:
         removed = False
         for i, message in enumerate(messages):
-            if message["role"] in ("user", "assistant", "function"):
+            if message["role"] in ("user", "assistant", "tool"):
                 num_context_tokens = num_tokens
                 del messages[i]
                 removed = True
@@ -203,7 +206,8 @@ def _create_chat_completion(
     is_reasoning = _is_reasoning(model)
     is_search = _is_search_model(model)
     # GPT-5 family and reasoning models use max_completion_tokens; older chat models use max_tokens
-    token_kwarg = _token_budget_kwarg(model, MAX_TOKENS)
+    token_budget = MAX_TOKENS_REASONING if is_reasoning else MAX_TOKENS
+    token_kwarg = _token_budget_kwarg(model, token_budget)
 
     base_kwargs = dict(
         model=model,
@@ -218,7 +222,15 @@ def _create_chat_completion(
 
     extra_kwargs = {}
     if function_call_module_name is not None:
-        extra_kwargs["functions"] = import_module(function_call_module_name).functions
+        functions = import_module(function_call_module_name).functions
+        # Convert old function format to new tools format
+        extra_kwargs["tools"] = [
+            {
+                "type": "function",
+                "function": func
+            }
+            for func in functions
+        ]
     # Keep timeout only for non-streaming calls
     if not stream and timeout_seconds is not None:
         extra_kwargs["timeout"] = timeout_seconds
@@ -312,7 +324,8 @@ def consume_openai_stream_to_write_reply(
     messages.append(assistant_reply)
     word_count = 0
     threads = []
-    function_call: Dict[str, str] = {"name": "", "arguments": ""}
+    tool_calls: List[Dict[str, any]] = []
+    tool_call_accumulator: Dict[int, Dict[str, str]] = {}
     finish_reason: Optional[str] = None
     try:
         for chunk in stream:
@@ -354,12 +367,31 @@ def consume_openai_stream_to_write_reply(
                     thread.start()
                     threads.append(thread)
                     word_count = 0
-            elif delta.get("function_call") is not None:
-                # Ignore function call suggestions after content has been received
+            elif delta.get("tool_calls") is not None:
+                # Ignore tool call suggestions after content has been received
                 if assistant_reply["content"] == "":
-                    for k in function_call.keys():
-                        function_call[k] += delta["function_call"].get(k) or ""
-                    assistant_reply["function_call"] = function_call
+                    for tool_call_delta in delta["tool_calls"]:
+                        index = tool_call_delta.get("index", 0)
+                        if index not in tool_call_accumulator:
+                            tool_call_accumulator[index] = {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""}
+                            }
+
+                        if tool_call_delta.get("id"):
+                            tool_call_accumulator[index]["id"] = tool_call_delta["id"]
+                        if tool_call_delta.get("function"):
+                            func_delta = tool_call_delta["function"]
+                            if func_delta.get("name"):
+                                tool_call_accumulator[index]["function"]["name"] += func_delta["name"]
+                            if func_delta.get("arguments"):
+                                tool_call_accumulator[index]["function"]["arguments"] += func_delta["arguments"]
+
+                    # Convert accumulator to list for assistant_reply
+                    assistant_reply["tool_calls"] = [
+                        tool_call_accumulator[i] for i in sorted(tool_call_accumulator.keys())
+                    ]
 
         for t in threads:
             try:
@@ -368,18 +400,26 @@ def consume_openai_stream_to_write_reply(
             except Exception:
                 pass
 
-        if function_call["name"] != "":
+        if tool_call_accumulator:
             function_call_module_name = context.get("OPENAI_FUNCTION_CALL_MODULE_NAME")
             function_call_module = import_module(function_call_module_name)
-            function_to_call = getattr(function_call_module, function_call["name"])
-            function_args = json.loads(function_call["arguments"])
-            function_response = function_to_call(**function_args)
-            function_message = {
-                "role": "function",
-                "name": function_call["name"],
-                "content": function_response,
-            }
-            messages.append(function_message)
+
+            # Process each tool call
+            for index in sorted(tool_call_accumulator.keys()):
+                tool_call = tool_call_accumulator[index]
+                function_name = tool_call["function"]["name"]
+                function_args = json.loads(tool_call["function"]["arguments"])
+
+                function_to_call = getattr(function_call_module, function_name)
+                function_response = function_to_call(**function_args)
+
+                # Use new tool message format
+                tool_message = {
+                    "role": "tool",
+                    "tool_call_id": tool_call["id"],
+                    "content": function_response,
+                }
+                messages.append(tool_message)
             messages_within_context_window(messages, context=context)
             sub_stream = start_receiving_openai_response(
                 openai_api_key=context.get("OPENAI_API_KEY"),
@@ -502,12 +542,19 @@ def calculate_num_tokens(
     for message in messages:
         num_tokens += tokens_per_message
         for key, value in message.items():
-            if key == "function_call":
-                num_tokens += (
-                    1
-                    + len(encoding.encode(value["name"]))
-                    + len(encoding.encode(value["arguments"]))
-                )
+            if key == "tool_calls":
+                # tool_calls is an array
+                for tool_call in value:
+                    num_tokens += (
+                        1
+                        + len(encoding.encode(tool_call.get("id", "")))
+                        + len(encoding.encode(tool_call.get("type", "function")))
+                        + len(encoding.encode(tool_call["function"]["name"]))
+                        + len(encoding.encode(tool_call["function"]["arguments"]))
+                    )
+            elif key == "tool_call_id":
+                # tool_call_id in tool response messages
+                num_tokens += len(encoding.encode(value))
             else:
                 num_tokens += encode_and_count_tokens(value, encoding)
             if key == "name":
@@ -586,12 +633,18 @@ def calculate_tokens_necessary_for_function_call(context: BoltContext) -> int:
         client = create_openai_client(context)
         model = context.get("OPENAI_MODEL")
         token_kwarg = _token_budget_kwarg(model, FUNCTION_CALL_TOKEN_BUDGET)
+        extra_kwargs = {}
+        if functions is not None:
+            extra_kwargs["tools"] = [
+                {"type": "function", "function": func}
+                for func in functions
+            ]
         return client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": "hello"}],
             user="system",
             **token_kwarg,
-            **({"functions": functions} if functions is not None else {}),
+            **extra_kwargs,
         ).model_dump()["usage"]["prompt_tokens"]
 
     # TODO: If there is a better way to calculate this, replace the logic with it

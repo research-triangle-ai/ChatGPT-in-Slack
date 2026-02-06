@@ -42,6 +42,7 @@ from app.slack_ops import (
     update_wip_message,
     extract_state_value,
     build_thread_replies_as_combined_text,
+    build_channel_history_as_combined_text,
     can_send_image_url_to_openai,
 )
 
@@ -108,6 +109,10 @@ def respond_to_app_mention(
         ):
             # The message event handler will reply to this
             return
+
+    # Set context for agent tools
+    from app.agent_tools import set_agent_context
+    set_agent_context(context, client, logger)
 
     wip_reply = None
     # Replace placeholder for Slack user ID in the system prompt
@@ -185,7 +190,8 @@ def respond_to_app_mention(
         loading_text = translate(
             openai_api_key=openai_api_key, context=context, text=DEFAULT_LOADING_TEXT
         )
-        thread_ts = payload.get("thread_ts") or payload["ts"]
+        # If message is in a thread, reply in that thread. Otherwise, reply in channel directly.
+        thread_ts = payload.get("thread_ts")
         wip_reply = post_wip_message(
             client=client,
             channel=context.channel_id,
@@ -294,6 +300,10 @@ def respond_to_new_message(
     openai_api_key = context.get("OPENAI_API_KEY")
     if openai_api_key is None:
         return
+
+    # Set context for agent tools
+    from app.agent_tools import set_agent_context
+    set_agent_context(context, client, logger)
 
     wip_reply = None
     try:
@@ -529,7 +539,7 @@ def respond_to_new_message(
             + "\n\n"
             + f":warning: Failed to reply: {e}"
         )
-        logger.exception(text, e)
+        logger.exception(text)
         if wip_reply is not None:
             client.chat_update(
                 channel=context.channel_id,
@@ -1091,6 +1101,120 @@ def display_chat_from_scratch_result(
         )
 
 
+#
+# Channel summarization
+#
+
+
+def handle_summarize_channel_command(
+    ack: Ack,
+    command: dict,
+    client: WebClient,
+    context: BoltContext,
+    logger: logging.Logger,
+):
+    # Acknowledge immediately
+    channel_id = command["channel_id"]
+    user_id = command["user_id"]
+    channel_name = command.get("channel_name", "")
+
+    # Extract days from command text, default to 7
+    days = 7
+    text = command.get("text", "").strip()
+    if text:
+        try:
+            days = int(text)
+            if days < 1:
+                days = 7
+        except ValueError:
+            days = 7
+
+    # Acknowledge immediately - let the actual API call handle validation
+    ack(text=f"Got it! Summarizing from the last *{days} days* (default: 7). This may take a moment... :hourglass:")
+
+    try:
+        openai_api_key = context.get("OPENAI_API_KEY")
+        if openai_api_key is None:
+            client.chat_postEphemeral(
+                channel=channel_id,
+                user=user_id,
+                text=":warning: OpenAI API key is not configured.",
+            )
+            return
+
+        # Fetch channel history
+        channel_content, message_count = build_channel_history_as_combined_text(
+            context=context,
+            client=client,
+            channel=channel_id,
+            days=days,
+        )
+
+        if message_count == 0:
+            client.chat_postEphemeral(
+                channel=channel_id,
+                user=user_id,
+                text=f":warning: No messages found in <#{channel_id}> from the last {days} days.",
+            )
+            return
+
+        # Create prompt for summarization
+        prompt = f"Please summarize the following channel messages from the last {days} days:\n\n{channel_content}"
+
+        # Generate summary using OpenAI
+        summary = generate_slack_thread_summary(
+            context=context,
+            logger=logger,
+            openai_api_key=openai_api_key,
+            prompt=prompt,
+            thread_content="",
+            timeout_seconds=OPENAI_TIMEOUT_SECONDS,
+        )
+
+        # Post result directly to the channel
+        client.chat_postMessage(
+            channel=channel_id,
+            text=f"*:memo: Channel Summary (last {days} days, {message_count} messages):*\n\n{summary}",
+        )
+
+    except (APITimeoutError, TimeoutError):
+        client.chat_postEphemeral(
+            channel=channel_id,
+            user=user_id,
+            text=":warning: The request timed out. Please try again with fewer days or a less active channel.",
+        )
+    except SlackApiError as e:
+        error_msg = e.response.get("error", str(e))
+        logger.exception(f"Slack API error during channel summary: {error_msg}")
+
+        # Provide helpful error messages
+        if error_msg == "channel_not_found":
+            helpful_msg = (
+                ":warning: I couldn't access this conversation. "
+                "This command works in:\n"
+                "• Public channels (invite me with `/invite @RTAI Bot`)\n"
+                "• Private channels (add me in channel settings)\n"
+                "• Group DMs are not supported yet (Slack limitation)"
+            )
+        elif error_msg == "missing_scope":
+            helpful_msg = ":warning: I don't have the right permissions. The app needs to be reinstalled with updated permissions."
+        else:
+            helpful_msg = f":warning: Failed to generate summary. Error: {error_msg}"
+
+        client.chat_postEphemeral(
+            channel=channel_id,
+            user=user_id,
+            text=helpful_msg,
+        )
+    except Exception as e:
+        logger.exception(f"Failed to generate channel summary: {e}")
+        client.chat_postEphemeral(
+            channel=channel_id,
+            user=user_id,
+            text=f":warning: Failed to generate summary: {e}",
+        )
+
+
 def register_listeners(app: App):
 
     # Chat with the bot
@@ -1103,6 +1227,9 @@ def register_listeners(app: App):
         ack=ack_summarize_options_modal_submission,
         lazy=[prepare_and_share_thread_summary],
     )
+
+    # Summarize channel
+    app.command("/summarize-channel")(handle_summarize_channel_command)
 
     # Translate a message
     app.shortcut("translate-message")(ack=just_ack, lazy=[start_translation_modal])

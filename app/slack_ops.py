@@ -72,6 +72,67 @@ def build_thread_replies_as_combined_text(
     return thread_content
 
 
+def build_channel_history_as_combined_text(
+    *,
+    context: BoltContext,
+    client: WebClient,
+    channel: str,
+    days: int = 7,
+) -> tuple[str, int]:
+    """Fetch channel history from the last X days and return as combined text.
+
+    Returns:
+        tuple: (channel_content, message_count)
+    """
+    import time
+
+    # Calculate oldest timestamp (X days ago)
+    oldest_ts = time.time() - (days * 24 * 60 * 60)
+
+    channel_content = ""
+    message_count = 0
+
+    # Fetch messages using pagination
+    cursor = None
+    while True:
+        response = client.conversations_history(
+            channel=channel,
+            oldest=str(oldest_ts),
+            limit=200,
+            cursor=cursor,
+        )
+
+        messages = response.get("messages", [])
+        for message in messages:
+            # Skip bot messages (including this app)
+            if message.get("bot_id") is not None:
+                continue
+
+            # Skip thread replies (we only want top-level messages)
+            if message.get("thread_ts") is not None and message.get("thread_ts") != message.get("ts"):
+                continue
+
+            user = message.get("user")
+            if user is None:
+                continue
+
+            text = message.get("text", "")
+            if not text.strip():
+                continue
+
+            text = slack_to_markdown("".join(text.splitlines()))
+            timestamp = time.strftime('%Y-%m-%d %H:%M', time.localtime(float(message.get("ts"))))
+            channel_content += f"[{timestamp}] <@{user}>: {text}\n"
+            message_count += 1
+
+        # Check if there are more pages
+        cursor = response.get("response_metadata", {}).get("next_cursor")
+        if not cursor:
+            break
+
+    return channel_content, message_count
+
+
 # ----------------------------
 # WIP reply message stuff
 # ----------------------------
